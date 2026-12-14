@@ -26,7 +26,6 @@ $ ptd
 
 `ptd` 是安装时生成的小包装脚本（`/usr/local/bin/ptd`），内容就是调 `/opt/photo-directory/install.sh`；非 root 运行会自动 `sudo`，卸载时一并删除。要换命令名：`sudo CMD_NAME=photos bash install.sh --install`。
 
-
 安装时会依次问（每项都有默认值，直接回车即可）：
 
 | 问题 | 默认 | 说明 |
@@ -36,9 +35,22 @@ $ ptd
 | 监听端口 | `8787` | 只绑 `127.0.0.1`，公网走 Caddy；要 IP:端口 直连在菜单 5 改成 `0.0.0.0` |
 | 访问方式 | `1` | 1 = 独立域名根目录，2 = 已有站点子路径 |
 | 运行用户 | 照片目录的属主 | 默认就能读到文件，避开权限坑 |
-| 配 Caddy？ | `y` | 自动装 Caddy（Debian/Ubuntu）、写站点块、校验、重载，失败自动回滚 |
+| 要不要反代 | 有 Caddy 默认 `y`，没有默认 `n` | 已有 Caddy → 写站点块、校验、重载，失败自动回滚；只有 nginx → 打印 nginx 片段；都没有 → 默认不装 |
 
-脚本自己完成：装 Node 18+（缺就用 NodeSource 装 20）、装 Caddy、写 `/etc/photo-directory.env`、生成 systemd 单元、启动并 curl 自检。安装参数会记到 `/etc/photo-directory.state`，更新和改配置都从这里取，不会再问一遍。
+
+## 尽量不装额外软件
+
+| 依赖 | 怎么处理 |
+| --- | --- |
+| Node.js | 有就复用（PATH、`/usr/local/bin`、`/opt/node`、nvm 都会找），不重复装。真没有才问你三选一：发行版自带包 / NodeSource / 自己装，默认选第一个，**不会自动加第三方源** |
+| Caddy | 默认不装。已有就直接用；没有则先问，同意后只下一个单文件到 `/usr/local/bin`（不加 apt 源、不装 gnupg / keyring）；也可以选只打印片段 |
+| nginx | 如果检测到 nginx 且没有 Caddy，直接给 nginx 反代片段，不劝你装 Caddy |
+
+装之前会把依赖现状打一行出来，看着心里有数：
+
+```
+  依赖：node v22.11.0 · git 无 · caddy 无（git 不需要；caddy 只在你要反代时才装）
+```
 
 ## 菜单里各选项做什么
 
@@ -48,8 +60,8 @@ $ ptd
 | 2 更新代码 | `git pull` → 重生成单元 → 重启 → 自检，`/etc/photo-directory.env` 不动 |
 | 3 运行状态 | 目录 / 端口 / 版本 / 服务状态 / 端口监听 / 本机 HTTP 自检 / Caddy 站点块 |
 | 4 查看日志 | 最近 80 行，附实时跟随和只看错误的命令 |
-| 5 修改配置 | 改目录 / 标题 / 端口 / 子路径 / 运行用户，写盘后重启自检，端口变了同步改 Caddy |
-| 6 反向代理 | 追加 / 更新站点块、打印子路径片段、移除本工具的块、校验并重载 |
+| 5 修改配置 | 改目录 / 标题 / 端口 / 监听地址 / 子路径 / 运行用户，写盘后重启自检，端口变了同步改 Caddy |
+| 6 反向代理 | 追加 / 更新站点块、打印子路径片段、移除本工具的块、校验并重载、打印 nginx 片段（不装 Caddy） |
 | 7 公网访问诊断 | 本机服务、80/443 被谁占用、ACME 证书失败原因、域名 http/https 可达性 |
 | 8 卸载 | 停服务删单元，可分别选删配置 / 代码 / Caddy 站点块 |
 
@@ -85,18 +97,17 @@ sudo bash /opt/photo-directory/install.sh --status
 
 改了 `ptd` 指向的代码目录（`APP_DIR`）或命令名（`CMD_NAME`）后，重跑一次 `--install` 会重新生成这个入口。
 
-
 ## 更新与卸载
 
 ```bash
-sudo bash install.sh              # 菜单里选 2 / 8
-sudo bash install.sh --update     # 等价于 git pull + 重启 + 自检
-sudo bash install.sh --uninstall  # 卸载
+ptd                # 菜单里选 2 / 8
+ptd --update       # 等价于 git pull + 重启 + 自检
+ptd --uninstall    # 卸载
 ```
 
 更新走的是 `deploy.sh`：取代码 → 写配置（已存在就跳过）→ 生成单元 → 重启 → 自检。想强制重写配置用 `FORCE_ENV=1`。
 
-
+取代码不会强依赖 git：安装目录里没有 `.git` 时，更新会重新下载 GitHub 快照并覆盖过去（配置在 `/etc`，不受影响）。
 
 ## 文件结构
 
@@ -131,7 +142,6 @@ SITE_TITLE=相册
 BASE_PATH=
 LIST_CACHE_CONTROL="public, max-age=30"
 ```
-
 
 ## Caddy 两种接法
 
@@ -265,6 +275,8 @@ curl "https://photos.example.com/__api/list?prefix=2024/&limit=100"
 
 ## 常见问题
 
+**`curl | bash` 时怎么还能交互？** 脚本检测到 stdin 是脚本本身，会自动改读 `/dev/tty`，所以问答正常。
+
 **装 Node 失败 / 太慢**：脚本用 NodeSource 官方源，国内网络可在装好后改用镜像，或提前手动装好 Node 18+，脚本检测到就跳过。
 
 **子路径下点文件夹跳回根**：`BASE_PATH` 没设，或 Caddy 用了 `handle_path`。
@@ -282,3 +294,4 @@ echo "$USER ALL=(root) NOPASSWD: /bin/systemctl restart photo-directory" \
   | sudo tee /etc/sudoers.d/photo-directory && sudo chmod 440 /etc/sudoers.d/photo-directory
 ```
 
+不需要自动部署就删掉这个文件。

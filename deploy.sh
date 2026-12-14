@@ -34,7 +34,10 @@ die() { printf '\033[1;31m✘ %s\033[0m\n' "$*" >&2; exit 1; }
 
 # root 与普通用户可能操作同一仓库，显式放行，避免 .git 属主不一致
 # 触发 "detected dubious ownership" 让 git pull 直接失败
-mark_safe_dir() { git config --global --add safe.directory "$APP_DIR" >/dev/null 2>&1 || true; }
+mark_safe_dir() {
+  command -v git >/dev/null 2>&1 || return 0
+  git config --global --add safe.directory "$APP_DIR" >/dev/null 2>&1 || true
+}
 
 # git 失败时给一句人话，别让人对着 "could not read Username" 发呆
 git_or_die() {
@@ -47,6 +50,41 @@ git_or_die() {
 TIP
     exit 1
   fi
+}
+
+# ------------------------------------------------------- 快照下载（无 git） ----
+have_git() { command -v git >/dev/null 2>&1; }
+
+tarball_url() { # 仓库地址 分支 → codeload 快照地址
+  local u=$1 b=$2 path
+  case $u in
+    *github.com[:/]*)
+      path=${u#*github.com}; path=${path#:}; path=${path#/}; path=${path%.git}
+      printf 'https://codeload.github.com/%s/tar.gz/refs/heads/%s' "$path" "$b" ;;
+    *) return 1 ;;
+  esac
+}
+
+fetch_snapshot() { # 目标目录：下载并解包仓库快照，不需要 git
+  local dest=$1 url tgz
+  url=$(tarball_url "$REPO_URL" "$BRANCH") || return 1
+  tgz=$(mktemp)
+  log "下载快照：$url"
+  if command -v curl >/dev/null 2>&1; then
+    curl -fsSL --max-time 180 "$url" -o "$tgz" || { rm -f "$tgz"; return 1; }
+  elif command -v wget >/dev/null 2>&1; then
+    wget -qO "$tgz" "$url" || { rm -f "$tgz"; return 1; }
+  else
+    rm -f "$tgz"; return 1
+  fi
+  mkdir -p "$dest"
+  tar -xzf "$tgz" -C "$dest" --strip-components=1 || { rm -f "$tgz"; return 1; }
+  rm -f "$tgz"
+}
+
+sync_tree() { # 源目录 目标目录：覆盖式同步，不动 .git / node_modules
+  mkdir -p "$2"
+  tar -C "$1" --exclude=.git --exclude=node_modules -cf - . | tar -C "$2" -xf -
 }
 
 # ------------------------------------------------------------------ 取代码 ----
@@ -65,7 +103,7 @@ elif [[ -n "$SRC_DIR" ]]; then
   if [[ -d "$SRC_DIR/.git" ]]; then
     origin_url=$(git -C "$SRC_DIR" remote get-url origin 2>/dev/null || true)
   fi
-  if [[ -d "$SRC_DIR/.git" && ! -e "$APP_DIR" ]]; then
+  if [[ -d "$SRC_DIR/.git" && ! -e "$APP_DIR" ]] && have_git; then
     log "从本地仓库克隆：$SRC_DIR → $APP_DIR"
     git clone --depth 1 --branch "$BRANCH" "file://$SRC_DIR" "$APP_DIR"
     if [[ -n "$origin_url" ]]; then
@@ -79,10 +117,20 @@ elif [[ -n "$SRC_DIR" ]]; then
   fi
   mark_safe_dir
 elif [[ -n "$REPO_URL" ]]; then
-  log "克隆 $REPO_URL（$BRANCH）→ $APP_DIR"
-  mkdir -p "$(dirname "$APP_DIR")"
-  git_or_die git clone --depth 1 --branch "$BRANCH" "$REPO_URL" "$APP_DIR"
-  mark_safe_dir
+  log "取代码（快照下载，不需要 git）：$REPO_URL（$BRANCH）"
+  SNAP=$(mktemp -d)
+  if fetch_snapshot "$SNAP"; then
+    sync_tree "$SNAP" "$APP_DIR"
+    log "已同步到 $APP_DIR"
+  elif have_git && [[ ! -f "$APP_DIR/server.mjs" ]]; then
+    log "快照失败，改用 git 克隆"
+    mkdir -p "$(dirname "$APP_DIR")"
+    git_or_die git clone --depth 1 --branch "$BRANCH" "$REPO_URL" "$APP_DIR"
+    mark_safe_dir
+  else
+    die "取代码失败：$REPO_URL（检查网络连通性和仓库名 / 分支）"
+  fi
+  rm -rf "$SNAP"
 elif [[ -n "$SCRIPT_DIR" && -d "$SCRIPT_DIR/.git" ]]; then
   REPO_URL=$(git -C "$SCRIPT_DIR" remote get-url origin 2>/dev/null || true)
   log "未指定来源，使用脚本所在仓库 $SCRIPT_DIR"

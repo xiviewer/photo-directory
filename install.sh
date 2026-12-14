@@ -113,6 +113,15 @@ confirm() { # 提示 [默认 y|n]
   [[ $__ans =~ ^[Yy]$ ]]
 }
 
+dep_line() { # 装之前把依赖现状列出来，让人知道要装什么、不会装什么
+  local node_v git_v caddy_v
+  node_v=$(command -v node >/dev/null 2>&1 && node -v || echo '未安装')
+  git_v=$(command -v git >/dev/null 2>&1 && echo 有 || echo 无)
+  caddy_v=$(command -v "${CADDY_BIN:-caddy}" >/dev/null 2>&1 && echo 有 || echo 无)
+  printf '  %s依赖：node %s · git %s · caddy %s（git 不需要；caddy 只在你要反代时才装）%s\n' \
+    "${D:-}" "$node_v" "$git_v" "$caddy_v" "${N:-}"
+}
+
 pause() { # 动作结束后停一下，别让菜单刷走输出
   (( NONINTERACTIVE )) && return 0
   printf '\n  %s按回车返回菜单…%s ' "$D" "$N"
@@ -139,16 +148,32 @@ apt_install() {
   DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "$@"
 }
 
-ensure_git() {
-  command -v git >/dev/null 2>&1 && return 0
-  log "未检测到 git，需要先装"
-  if [[ $PKG == apt ]]; then
-    confirm "用 apt 安装 git？" y && apt_install git || die "没有 git 无法拉取代码"
-  elif [[ $PKG == dnf ]]; then
-    confirm "用 dnf 安装 git？" y && dnf install -y -q git || die "没有 git 无法拉取代码"
+# 取代码不依赖 git：优先下载仓库快照（curl 或 wget + tar，两者基本都在）
+tarball_url() { # 仓库地址 分支
+  local u=$1 b=$2 path
+  case $u in
+    *github.com[:/]*)
+      path=${u#*github.com}; path=${path#:}; path=${path#/}; path=${path%.git}
+      printf 'https://codeload.github.com/%s/tar.gz/refs/heads/%s' "$path" "$b" ;;
+    *) return 1 ;;
+  esac
+}
+
+fetch_code() { # 目标目录：下载仓库快照并解包（不需要 git）
+  local dest=$1 url tgz=$TMP_DIR/src.tar.gz
+  url=$(tarball_url "$REPO_URL" "${BRANCH:-main}") || { warn "只支持 GitHub 仓库的快照下载"; return 1; }
+  log "下载代码快照（不需要 git）：$url"
+  if command -v curl >/dev/null 2>&1; then
+    curl -fsSL --max-time 180 "$url" -o "$tgz" || { warn "下载失败"; return 1; }
+  elif command -v wget >/dev/null 2>&1; then
+    wget -qO "$tgz" "$url" || { warn "下载失败"; return 1; }
   else
-    die "请先安装 git"
+    warn "curl 和 wget 都没有，无法下载代码"
+    return 1
   fi
+  mkdir -p "$dest"
+  tar -xzf "$tgz" -C "$dest" --strip-components=1 || { warn "解包失败"; return 1; }
+  rm -f "$tgz"
 }
 
 node_ok() {
@@ -158,37 +183,161 @@ node_ok() {
   [[ $major -ge 18 ]]
 }
 
-ensure_node() {
-  if node_ok; then ok "Node.js $(node -v)"; return 0; fi
-  warn "需要 Node.js 18+（当前：$(command -v node >/dev/null 2>&1 && node -v || echo 未安装)）"
-  if [[ $PKG != apt ]]; then
-    die "请手动安装 Node.js 18+ 后重跑，例如：dnf module install nodejs:20"
-  fi
-  if confirm "用 NodeSource 官方源安装 Node.js 20？" y; then
-    curl -fsSL https://deb.nodesource.com/setup_20.x | bash - >/dev/null
-    apt_install nodejs
-    node_ok || die "Node.js 安装失败"
-    ok "Node.js $(node -v)"
-  else
-    die "没有 Node.js 无法运行"
-  fi
+# PATH 里没有时，把常见的自定义安装位置找回来（nvm / /opt / /usr/local）
+find_node() {
+  local c
+  for c in /usr/local/bin/node /opt/node/bin/node /usr/local/node/bin/node /snap/bin/node \
+           "$HOME"/.nvm/versions/node/*/bin/node /root/.nvm/versions/node/*/bin/node; do
+    [[ -x $c ]] || continue
+    if "$c" -e 'process.exit(process.versions.node.split(".")[0]>=18?0:1)' 2>/dev/null; then
+      printf '%s' "$c"; return 0
+    fi
+  done
+  return 1
 }
 
-ensure_caddy() {
-  if command -v "$CADDY_BIN" >/dev/null 2>&1; then ok "Caddy 已安装：$("$CADDY_BIN" version | head -1)"; return 0; fi
-  warn "未检测到 Caddy"
-  if [[ $PKG != apt ]]; then
-    warn "请参考 https://caddyserver.com/docs/install 安装后重跑"
-    return 1
+ensure_node() {
+  if node_ok; then ok "Node.js $(node -v)（已存在，不安装）"; return 0; fi
+  local alt
+  if alt=$(find_node); then
+    export PATH="$(dirname "$alt"):$PATH"
+    ok "Node.js $("$alt" -v)（复用已有安装 $alt）"
+    return 0
   fi
-  confirm "用官方 apt 源安装 Caddy？" y || return 1
+  warn "需要 Node.js 18+，本机找不到"
+  echo "  三种办法，按需选："
+  echo "    1) 装发行版自带的 nodejs 包（不新增第三方源，可能版本偏旧）"
+  echo "    2) 加 NodeSource 源装 Node.js 20（会新增 apt 源和密钥）"
+  echo "    3) 先不装，我自己装（脚本退出）"
+  local sel='1'
+  if (( NONINTERACTIVE )); then
+    warn "非交互模式下默认不安装，请先自行装好 Node.js 18+"
+    die "缺少 Node.js"
+  fi
+  prompt sel "选择" "1"
+  case $sel in
+    1)
+      if [[ $PKG == apt ]]; then
+        apt_install nodejs || warn "发行版安装失败"
+      elif [[ $PKG == dnf ]]; then
+        dnf install -y -q nodejs || warn "发行版安装失败"
+      else
+        die "未知发行版，请手动安装 Node.js 18+"
+      fi
+      if node_ok; then ok "Node.js $(node -v)"; return 0; fi
+      warn "发行版给的版本太旧（$(command -v node >/dev/null 2>&1 && node -v || echo 无)），需要 18+"
+      confirm "改从 NodeSource 装 Node.js 20？（会新增 apt 源和密钥）" n \
+        || die "需要 Node.js 18+，装好后重跑即可"
+      curl -fsSL https://deb.nodesource.com/setup_20.x | bash - >/dev/null
+      apt_install nodejs
+      node_ok || die "Node.js 安装失败"
+      ok "Node.js $(node -v)"
+      return 0
+      ;;
+    2)
+      if [[ $PKG != apt ]]; then
+        die "请手动安装 Node.js 18+，例如：dnf module install nodejs:20"
+      fi
+      confirm "确认添加 NodeSource 源并安装 Node.js 20？" n || die "已取消"
+      curl -fsSL https://deb.nodesource.com/setup_20.x | bash - >/dev/null
+      apt_install nodejs
+      node_ok || die "Node.js 安装失败"
+      ok "Node.js $(node -v)"
+      return 0
+      ;;
+    *) die "没有 Node.js 无法运行" ;;
+  esac
+  die "Node.js 仍不可用（需要 18+）"
+}
+
+install_caddy_unit() { # 单文件安装时补一个最小单元；已装过服务就不动
+  [[ -f /etc/systemd/system/caddy.service ]] && return 0
+  mkdir -p /etc/caddy
+  [[ -f $CADDYFILE ]] || : > "$CADDYFILE"
+  cat > /etc/systemd/system/caddy.service <<EOF
+[Unit]
+Description=Caddy
+After=network.target network-online.target
+
+[Service]
+Type=notify
+ExecStart=/usr/local/bin/caddy run --environ --config $CADDYFILE
+ExecReload=/usr/local/bin/caddy reload --config $CADDYFILE --force
+TimeoutStopSec=5s
+LimitNOFILE=1048576
+PrivateTmp=true
+ProtectSystem=full
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  $SYSTEMCTL daemon-reload
+  $SYSTEMCTL enable caddy >/dev/null 2>&1 || true
+  $SYSTEMCTL start caddy >/dev/null 2>&1 || true
+}
+
+install_caddy_binary() { # 单文件下载到 /usr/local/bin，不加 apt 源、不装额外包
+  local arch tag url
+  case $(uname -m) in
+    x86_64|amd64) arch=amd64 ;;
+    aarch64|arm64) arch=arm64 ;;
+    armv7l) arch=armv7 ;;
+    *) warn "不认识的架构：$(uname -m)"; return 1 ;;
+  esac
+  command -v tar >/dev/null 2>&1 || { warn "缺 tar，无法解包"; return 1; }
+  command -v curl >/dev/null 2>&1 || { warn "缺 curl，无法下载"; return 1; }
+  log "下载 Caddy 单文件（不添加 apt 源）"
+  # 版本号：优先 releases/latest 的跳转地址（不受 API 限流影响），再退回 API
+  tag=${CADDY_VERSION:-}
+  if [[ -z $tag ]]; then
+    tag=$(curl -fsSI --max-time 20 https://github.com/caddyserver/caddy/releases/latest 2>/dev/null \
+          | tr -d '\r' | sed -n 's|^[Ll]ocation: .*/tag/v\(.*\)$|\1|p' | head -1)
+  fi
+  if [[ -z $tag ]]; then
+    tag=$(curl -fsSL --max-time 20 https://api.github.com/repos/caddyserver/caddy/releases/latest 2>/dev/null \
+          | sed -n 's/.*"tag_name": *"v\([^"]*\)".*/\1/p' | head -1)
+  fi
+  [[ -n $tag ]] || { warn "查不到 Caddy 版本号，可用 CADDY_VERSION=2.11.9 指定"; return 1; }
+  url="https://github.com/caddyserver/caddy/releases/download/v$tag/caddy_${tag}_linux_${arch}.tar.gz"
+  curl -fsSL --max-time 180 "$url" -o "$TMP_DIR/caddy.tar.gz" || { warn "下载失败：$url"; return 1; }
+  tar -xzf "$TMP_DIR/caddy.tar.gz" -C "$TMP_DIR" caddy || { warn "解包失败"; return 1; }
+  install -m 0755 "$TMP_DIR/caddy" /usr/local/bin/caddy || return 1
+  ok "Caddy $(/usr/local/bin/caddy version 2>/dev/null | head -1)"
+  install_caddy_unit
+}
+
+install_caddy_apt() {
+  [[ $PKG != apt ]] && { warn "非 apt 系统，请参考 https://caddyserver.com/docs/install"; return 1; }
+  confirm "添加 Caddy 官方 apt 源并安装？（会顺带装 gnupg、keyring 等小包）" n || return 1
   apt_install debian-keyring debian-archive-keyring apt-transport-https curl gnupg
   curl -fsSL https://dl.cloudsmith.io/public/caddy/stable/gpg.key \
     | gpg --dearmor --yes -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
   curl -fsSL https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt \
     > /etc/apt/sources.list.d/caddy-stable.list
   apt_install caddy
-  ok "Caddy $("$CADDY_BIN" version | head -1)"
+  command -v "$CADDY_BIN" >/dev/null 2>&1 || return 1
+  ok "Caddy $("$CADDY_BIN" version 2>/dev/null | head -1)"
+}
+
+ensure_caddy() {
+  if command -v "$CADDY_BIN" >/dev/null 2>&1; then
+    ok "Caddy 已安装（$("$CADDY_BIN" version 2>/dev/null | head -1)），不重复安装"
+    return 0
+  fi
+  warn "本机没有 Caddy，反代可选三种做法："
+  echo "    1) 下载官方单文件到 /usr/local/bin（不新增 apt 源，推荐）"
+  echo "    2) 用 Caddy 官方 apt 源安装（会装 gnupg 等依赖）"
+  echo "    3) 先不装，反代我自己配"
+  local sel='3'
+  if (( NONINTERACTIVE )); then warn "非交互模式不安装 Caddy"; return 1; fi
+  prompt sel "选择" "1"
+  case $sel in
+    1) install_caddy_binary && return 0 ;;
+    2) install_caddy_apt && return 0 ;;
+  esac
+  warn "未安装 Caddy"
+  return 1
 }
 
 # -------------------------------------------------------------------- 状态 ----
@@ -415,6 +564,50 @@ EOF
   echo "     （片段已另存：/root/photo-directory-caddy-snippet.txt）"
 }
 
+print_nginx_snippet() { # 域名 端口 子路径
+  local domain=$1 port=$2 base=${3:-} snippet=$TMP_DIR/nginx.txt
+  echo
+  log "nginx 反代写法（不用装 Caddy）"
+  if [[ -z $base ]]; then
+    cat > "$snippet" <<EOF
+server {
+    listen 80;
+    server_name $domain;
+
+    location / {
+        proxy_pass http://127.0.0.1:$port;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_buffering off;
+    }
+}
+EOF
+  else
+    cat > "$snippet" <<EOF
+# 粘到 $domain 已有的 server 块内部
+location $base/ {
+    proxy_pass http://127.0.0.1:$port$base/;
+    proxy_set_header Host \$host;
+    proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto \$scheme;
+    proxy_buffering off;
+}
+EOF
+  fi
+  sed 's/^/    /' "$snippet"
+  echo
+  if [[ -z $base ]]; then
+    echo "  用法：存成 /etc/nginx/conf.d/photo-directory.conf，然后"
+  else
+    echo "  用法：粘到上面那个域名已有的 server 块里，然后"
+  fi
+  echo "      sudo nginx -t && sudo systemctl reload nginx"
+  echo "  证书：给这个 server 块配 443，或用 certbot / 面板自带的 SSL 签一张。"
+  cp "$snippet" /root/photo-directory-nginx-snippet.txt 2>/dev/null || true
+  echo "  （片段已另存：/root/photo-directory-nginx-snippet.txt）"
+}
+
 # -------------------------------------------------------------- 1) 安装流程 ----
 do_deploy() { # 用当前全局变量跑一次 deploy.sh
   ensure_node
@@ -430,11 +623,14 @@ do_deploy() { # 用当前全局变量跑一次 deploy.sh
     [[ -n ${REPO_URL:-} ]] && DEPLOY_ENV+=("REPO_URL=$REPO_URL")
   else
     script=$TMP_DIR/src/deploy.sh
-    log "拉取代码到临时目录：$REPO_URL"
-    if ! GIT_TERMINAL_PROMPT=0 git clone --depth 1 --branch "${BRANCH:-main}" "$REPO_URL" "$TMP_DIR/src"; then
-      warn "拉取失败。若是私有仓库：改用 SSH 地址（git@github.com:$GH_OWNER/$GH_REPO.git），"
-      warn "或先给 root 配好凭据；公开仓库则检查仓库名 / 分支是否正确。"
-      die "无法拉取 $REPO_URL"
+    if ! fetch_code "$TMP_DIR/src"; then
+      if command -v git >/dev/null 2>&1; then
+        log "改用 git 克隆（本机已有 git）"
+        GIT_TERMINAL_PROMPT=0 git clone --depth 1 --branch "${BRANCH:-main}" "$REPO_URL" "$TMP_DIR/src" \
+          || { warn "拉取失败。私有仓库请改用 SSH 地址或先配好凭据。"; die "无法拉取 $REPO_URL"; }
+      else
+        die "取代码失败：$REPO_URL（本机没有 git，快照下载也没成功，检查网络）"
+      fi
     fi
     DEPLOY_ENV+=("REPO_URL=$REPO_URL")
   fi
@@ -443,6 +639,7 @@ do_deploy() { # 用当前全局变量跑一次 deploy.sh
 
 action_install() {
   printf '\n%s安装 / 重新配置%s\n' "$B" "$N"
+  dep_line
   load_env_defaults
   load_state_full
 
@@ -467,8 +664,7 @@ action_install() {
     ok "使用本机目录 $SRC_DIR（更新源 $REPO_URL）"
   else
     SRC_DIR=''
-    ensure_git
-    # 仓库地址和分支不再询问：默认用 GH_OWNER/GH_REPO，需要换就提前设 REPO_URL / BRANCH
+    # 仓库地址和分支不再询问；取代码用快照下载，不需要 git：默认用 GH_OWNER/GH_REPO，需要换就提前设 REPO_URL / BRANCH
     REPO_URL=${REPO_URL:-${ST_REPO:-$DEFAULT_REPO_URL}}
     ok "代码来源 $REPO_URL"
   fi
@@ -526,14 +722,26 @@ action_install() {
     if (( ! NONINTERACTIVE )); then
       if command -v "$CADDY_BIN" >/dev/null 2>&1; then
         confirm "检测到 Caddy，现在配好反向代理？" y && CADDY_MODE=auto
+      elif command -v nginx >/dev/null 2>&1; then
+        confirm "检测到 nginx（不装 Caddy），打印 nginx 反代片段？" y && CADDY_MODE=nginx
       else
-        confirm "未检测到 Caddy，安装并配好反向代理？" y && CADDY_MODE=auto
+        confirm "没装反向代理软件，要我装 Caddy 并配好吗？（默认不装）" n && CADDY_MODE=auto
       fi
     fi
   fi
 
   DOMAIN=${DOMAIN:-$ST_DOMAIN}
-  if [[ ${CADDY_MODE} != none ]]; then
+  if [[ ${CADDY_MODE} == nginx ]]; then
+    if [[ -z ${DOMAIN:-} ]] && (( ! NONINTERACTIVE )); then
+      prompt DOMAIN "域名（需已解析到本机）" ""
+    fi
+    if [[ -z ${DOMAIN:-} ]]; then
+      warn "没有域名，跳过。手动写法：proxy_pass http://127.0.0.1:$PORT"
+      CADDY_MODE=none
+    else
+      print_nginx_snippet "$DOMAIN" "$PORT" "$BASE_PATH"
+    fi
+  elif [[ ${CADDY_MODE} != none ]]; then
     if ensure_caddy; then
       if [[ -z ${DOMAIN:-} ]] && (( ! NONINTERACTIVE )); then
         prompt DOMAIN "域名（需已解析到本机）" ""
@@ -547,6 +755,16 @@ action_install() {
       else
         if apply_caddy_subdomain "$DOMAIN" "$PORT"; then CADDY_MODE=subdomain; else CADDY_MODE=none; fi
       fi
+    else
+      if [[ -n ${DOMAIN:-} ]]; then
+        warn "没有配置反代。手动写法：在 $CADDYFILE 里加"
+        echo "      $DOMAIN {"
+        echo "          reverse_proxy 127.0.0.1:$PORT"
+        echo "      }"
+      else
+        warn "反代没配。稍后可在菜单 6 里配（不装 Caddy 也能拿到片段）"
+      fi
+      CADDY_MODE=none
     fi
   fi
 
@@ -565,6 +783,8 @@ action_install() {
   printf '    本地地址   http://127.0.0.1:%s%s/\n' "$PORT" "$BASE_PATH"
   if [[ ${CADDY_MODE} == subdomain ]]; then
     printf '    公网地址   https://%s/\n' "$DOMAIN"
+  elif [[ ${CADDY_MODE} == nginx ]]; then
+    printf '    反代       nginx 片段已打印（%s）\n' "/root/photo-directory-nginx-snippet.txt"
   fi
   printf '    运行配置   %s\n' "$ENV_FILE"
   printf '    服务单元   %s\n' "$UNIT_FILE"
@@ -607,11 +827,15 @@ action_update() {
   fi
 
   install_cli >/dev/null 2>&1 || true
-  new=$(git -C "$APP_DIR" log -1 --pretty='%h %s' 2>/dev/null || true)
-  if [[ -n $new && $new != "$old" ]]; then
-    ok "已更新到 $new"
+  if [[ -d $APP_DIR/.git ]]; then
+    new=$(git -C "$APP_DIR" log -1 --pretty='%h %s' 2>/dev/null || true)
+    if [[ -n $new && $new != "$old" ]]; then
+      ok "已更新到 $new"
+    else
+      ok "已是最新（$new）"
+    fi
   else
-    ok "已是最新（$new）"
+    ok "已按快照更新（未使用 git）"
   fi
 }
 
@@ -740,6 +964,7 @@ action_caddy() {
   echo "  2) 子路径片段：打印 handle 片段，手动粘贴到已有站点块"
   echo "  3) 移除本工具写入的站点块"
   echo "  4) 校验并重载 Caddy"
+  echo "  5) 打印 nginx 反代片段（不装 Caddy）"
   echo "  0) 返回"
   local sel; prompt sel "选择" "1"
   case $sel in
@@ -771,6 +996,12 @@ action_caddy() {
       else
         warn "配置不合法，未重载"
       fi
+      ;;
+    5)
+      prompt domain "域名" "${ST_DOMAIN:-}"
+      [[ -n $domain ]] || { warn "域名不能为空"; return 1; }
+      print_nginx_snippet "$domain" "$port" "$(env_get BASE_PATH '')"
+      ST_DOMAIN=$domain; ST_CADDY=nginx; save_state
       ;;
     0) return 0 ;;
     *) warn "无效选项" ;;
