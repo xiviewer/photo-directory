@@ -1,6 +1,6 @@
 # photo-directory
 
-把 VPS 上 `/home/photos` 这样的本地目录，做成和 `r2-directory` **一模一样的目录浏览页**：面包屑、按名称 / 大小 / 时间排序、当前页筛选、分页、深色模式、文件直读（Range 断点续传、ETag/304、CORS）、`?json=1` 与 `/__api/list` JSON 接口。
+把 VPS 上 `/home/photos` 这样的本地目录，做成目录浏览页：面包屑、按名称 / 大小 / 时间排序、当前页筛选、分页、深色模式、文件直读（Range 断点续传、ETag/304、CORS）、`?json=1` 与 `/__api/list` JSON 接口。
 
 零依赖单进程，一条命令装好，以后 `git pull` 更新。
 
@@ -85,18 +85,6 @@ sudo bash /opt/photo-directory/install.sh --status
 
 改了 `ptd` 指向的代码目录（`APP_DIR`）或命令名（`CMD_NAME`）后，重跑一次 `--install` 会重新生成这个入口。
 
-## 不想问答：全自动
-
-```bash
-sudo NONINTERACTIVE=1 \
-  REPO_URL=git@github.com:xiviewer/photo-directory.git \
-  ROOT_DIR=/home/photos PORT=8787 MOUNT_MODE=1 SITE_TITLE=相册 \
-  CADDY_MODE=subdomain DOMAIN=photos.example.com \
-  bash install.sh --install
-```
-
-- `MOUNT_MODE`：`1` 根目录 / `2` 子路径（配 `BASE_PATH=/photos`）
-- `CADDY_MODE`：`none` / `subdomain` / `subpath`
 
 ## 更新与卸载
 
