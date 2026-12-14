@@ -2,7 +2,7 @@
 
 把 VPS 上 `/home/photos` 这样的本地目录，做成和 `r2-directory` **一模一样的目录浏览页**：面包屑、按名称 / 大小 / 时间排序、当前页筛选、分页、深色模式、文件直读（Range 断点续传、ETag/304、CORS）、`?json=1` 与 `/__api/list` JSON 接口。
 
-零依赖单进程，一条命令装好，以后 `git pull` 更新。页面样式与交互沿用原项目（MIT），只把数据源从 R2 换成磁盘。
+零依赖单进程，一条命令装好，以后 `git pull` 更新。
 
 ## 一键安装
 
@@ -10,9 +10,11 @@
 curl -fsSL https://raw.githubusercontent.com/xiviewer/photo-directory/main/install.sh | sudo bash
 ```
 
-运行后进的是**管理面板**，装完不用记命令，随时 `sudo bash install.sh` 回来操作：
+运行后进的是**管理面板**，装完不用记路径，**任意目录输入 `ptd`** 就回到这里：
 
 ```
+$ ptd
+
    1) 安装 / 重新配置      2) 更新代码
    3) 运行状态             4) 查看日志
    5) 修改配置             6) 反向代理（Caddy）
@@ -22,16 +24,16 @@ curl -fsSL https://raw.githubusercontent.com/xiviewer/photo-directory/main/insta
 
 也可以在仓库目录里直接 `sudo bash install.sh`。
 
-仓库地址和分支不再询问，默认就用 `https://github.com/xiviewer/photo-directory.git`（`main`）。要换仓库：`sudo REPO_URL=... BRANCH=... bash install.sh --install`。
+`ptd` 是安装时生成的小包装脚本（`/usr/local/bin/ptd`），内容就是调 `/opt/photo-directory/install.sh`；非 root 运行会自动 `sudo`，卸载时一并删除。要换命令名：`sudo CMD_NAME=photos bash install.sh --install`。
+
 
 安装时会依次问（每项都有默认值，直接回车即可）：
 
 | 问题 | 默认 | 说明 |
 | --- | --- | --- |
-| 分支 | `main` | 回车即 `main` |
 | 照片目录 | `/home/photos` | 不存在会问你要不要创建 |
 | 页面标题 | `相册` | 显示在页面左上角和标签页 |
-| 监听端口 | `8787` | 只绑 `127.0.0.1`，公网走 Caddy |
+| 监听端口 | `8787` | 只绑 `127.0.0.1`，公网走 Caddy；要 IP:端口 直连在菜单 5 改成 `0.0.0.0` |
 | 访问方式 | `1` | 1 = 独立域名根目录，2 = 已有站点子路径 |
 | 运行用户 | 照片目录的属主 | 默认就能读到文件，避开权限坑 |
 | 配 Caddy？ | `y` | 自动装 Caddy（Debian/Ubuntu）、写站点块、校验、重载，失败自动回滚 |
@@ -51,18 +53,37 @@ curl -fsSL https://raw.githubusercontent.com/xiviewer/photo-directory/main/insta
 | 7 公网访问诊断 | 本机服务、80/443 被谁占用、ACME 证书失败原因、域名 http/https 可达性 |
 | 8 卸载 | 停服务删单元，可分别选删配置 / 代码 / Caddy 站点块 |
 
-## 不进菜单，用参数
+## ptd 命令
+
+装好后统一入口就是 `ptd`（`/usr/local/bin/ptd`），在任意目录都能用，不用记 `/opt/photo-directory`，非 root 会自动 `sudo`。
+
+| 命令 | 作用 | 对应菜单项 |
+| --- | --- | --- |
+| `ptd` | 打开管理面板 | — |
+| `ptd --install` | 安装或重新配置（已装过会沿用现有值） | 1 |
+| `ptd --update` | `git pull` + 重启 + 自检，配置不覆盖 | 2 |
+| `ptd --status` | 照片目录 / 端口 / 版本 / 服务状态 / 端口监听 / 自检 / Caddy 块 | 3 |
+| `ptd --logs` | 最近 80 行日志 | 4 |
+| `ptd --config` | 改目录 / 标题 / 端口 / 监听地址 / 子路径 / 运行用户 | 5 |
+| `ptd --caddy` | 追加或更新反代块、打印子路径片段、移除本站点块、校验重载 | 6 |
+| `ptd --diagnose` | 公网访问诊断：80/443 归属、证书失败原因、域名可达性 | 7 |
+| `ptd --uninstall` | 卸载（配置 / 代码 / Caddy 块逐项询问） | 8 |
+| `ptd --help` | 打印帮助 | — |
+
+带参数时执行完就退出，不会停在菜单里，适合脚本和定时任务：
 
 ```bash
-sudo bash install.sh --install     # 安装或重新配置
-sudo bash install.sh --update      # 拉取最新代码并重启
-sudo bash install.sh --status      # 状态
-sudo bash install.sh --logs        # 日志
-sudo bash install.sh --config      # 改配置
-sudo bash install.sh --caddy       # 反代
-sudo bash install.sh --diagnose    # 公网 / 证书诊断
-sudo bash install.sh --uninstall   # 卸载
+ptd --status | grep 自检
+ptd --update && echo "更新完成"
 ```
+
+也可以绕过 `ptd` 直接调脚本：
+
+```bash
+sudo bash /opt/photo-directory/install.sh --status
+```
+
+改了 `ptd` 指向的代码目录（`APP_DIR`）或命令名（`CMD_NAME`）后，重跑一次 `--install` 会重新生成这个入口。
 
 ## 不想问答：全自动
 
@@ -87,25 +108,7 @@ sudo bash install.sh --uninstall  # 卸载
 
 更新走的是 `deploy.sh`：取代码 → 写配置（已存在就跳过）→ 生成单元 → 重启 → 自检。想强制重写配置用 `FORCE_ENV=1`。
 
-## 为什么不直接用原来的 Worker
 
-原项目的目录列表来自 R2 的 `Bucket.list()`，文件来自 `Bucket.get()`，这些 API 只在 Cloudflare Worker 环境里存在。所以做法是：
-
-- **页面、URL 规则、JSON 结构**：照搬原项目；
-- **数据源**：换成 `fs.readdir` + `fs.stat` + `fs.createReadStream`；
-- R2 的 cursor 翻页换成本地能算总数的 `?page=N`（每页 500），并加了路径穿越 / 软链接越界防护。
-
-| 原配置 | 现在 | 说明 |
-| --- | --- | --- |
-| `SITE_TITLE` | `SITE_TITLE` | 页面标题 |
-| `FILE_CACHE_CONTROL` | `FILE_CACHE_CONTROL` | 默认 `public, max-age=604800` |
-| `LIST_CACHE_CONTROL` | `LIST_CACHE_CONTROL` | 默认 `public, max-age=30` |
-| `ENABLE_JSON` | `ENABLE_JSON` | `false` 关闭 JSON |
-| `bucket_name` | `ROOT_DIR` | 照片根目录 |
-| — | `HOST` / `PORT` | 默认 `127.0.0.1:8787` |
-| — | `BASE_PATH` | 挂子路径时填 `/photos` |
-| — | `HIDE_DOTFILES` | 默认 `true`，`.` 开头的文件不展示也不可直连 |
-| — | `FOLLOW_SYMLINKS` | 默认 `true`，跟随后仍校验是否越出 `ROOT_DIR` |
 
 ## 文件结构
 
@@ -139,11 +142,8 @@ PORT=8787
 SITE_TITLE=相册
 BASE_PATH=
 LIST_CACHE_CONTROL="public, max-age=30"
-AUTHOR=xiviewer
-AUTHOR_URL=https://github.com/xiviewer
 ```
 
-页脚显示「由 **xiviewer** 提供 · 相册」，作者名是链接，点了跳 GitHub 主页。要换成别的名字改 `AUTHOR` / `AUTHOR_URL`，然后 `sudo systemctl restart photo-directory`（或在菜单里选 5）。
 
 ## Caddy 两种接法
 
@@ -296,4 +296,3 @@ echo "$USER ALL=(root) NOPASSWD: /bin/systemctl restart photo-directory" \
   | sudo tee /etc/sudoers.d/photo-directory && sudo chmod 440 /etc/sudoers.d/photo-directory
 ```
 
-不需要就删掉这个文件。

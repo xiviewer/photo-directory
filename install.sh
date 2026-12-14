@@ -6,6 +6,8 @@
 #     curl -fsSL https://raw.githubusercontent.com/xiviewer/photo-directory/main/install.sh | sudo bash
 #     sudo bash install.sh
 #
+#   装好之后：任意目录输入 ptd 回到本菜单
+#
 #   指定动作（不进菜单）：
 #     sudo bash install.sh --install        安装或重新配置
 #     sudo bash install.sh --update         拉取最新代码并重启
@@ -48,6 +50,9 @@ MARK_BEGIN='# >>> photo-directory >>>'
 MARK_END='# <<< photo-directory <<<'
 
 SERVICE_NAME=photo-directory
+BIN_DIR=${BIN_DIR:-/usr/local/bin}
+CMD_NAME=${CMD_NAME:-ptd}
+CMD_FILE=$BIN_DIR/$CMD_NAME
 NONINTERACTIVE=${NONINTERACTIVE:-0}
 TMP_DIR=$(mktemp -d)
 cleanup() { rm -rf "$TMP_DIR"; }
@@ -279,6 +284,27 @@ restart_service() {
   $SYSTEMCTL enable "$SERVICE_NAME" >/dev/null 2>&1 || true
   $SYSTEMCTL restart "$SERVICE_NAME"
   sleep 1
+}
+
+# ptd 命令：任意目录输入 ptd 都能回到这个菜单
+install_cli() {
+  mkdir -p "$BIN_DIR" 2>/dev/null || { warn "无法创建 $BIN_DIR，跳过 $CMD_NAME 命令"; return 1; }
+  cat > "$CMD_FILE" <<EOF
+#!/usr/bin/env bash
+# $CMD_NAME — photo-directory 管理入口（由 install.sh 生成，重装会覆盖）
+APP_DIR='$APP_DIR'
+if [[ \${EUID:-\$(id -u)} -ne 0 ]]; then
+  exec sudo bash "\$APP_DIR/install.sh" "\$@"
+fi
+exec bash "\$APP_DIR/install.sh" "\$@"
+EOF
+  chmod 755 "$CMD_FILE" || { warn "chmod 失败：$CMD_FILE"; return 1; }
+  ok "命令行入口 $CMD_NAME → $CMD_FILE"
+}
+
+remove_cli() {
+  [[ -f $CMD_FILE ]] || return 0
+  rm -f "$CMD_FILE" && ok "已移除命令 $CMD_NAME"
 }
 
 # ------------------------------------------------------------------- Caddy ----
@@ -524,6 +550,9 @@ action_install() {
     fi
   fi
 
+  # --- 命令行入口 ---
+  install_cli || true
+
   # --- 记安装信息 ---
   ST_USER=$SERVICE_USER; ST_REPO=${REPO_URL:-$ST_REPO}; ST_BRANCH=$BRANCH
   ST_DOMAIN=${DOMAIN:-}; ST_MOUNT=$MOUNT_MODE; ST_CADDY=$CADDY_MODE
@@ -539,8 +568,9 @@ action_install() {
   fi
   printf '    运行配置   %s\n' "$ENV_FILE"
   printf '    服务单元   %s\n' "$UNIT_FILE"
+  printf '    管理入口   %s（任意目录输入 %s 进菜单）\n' "$CMD_NAME" "$CMD_NAME"
   echo
-  echo "  下一步：sudo bash install.sh   进入菜单可更新、改配置、诊断。"
+  echo "  下一步：输入 $CMD_NAME 进菜单，可更新、改配置、诊断。"
   if [[ -n ${DOMAIN:-} ]]; then
     echo "  提醒：$DOMAIN 需解析到本机且 80/443 能直达，Caddy 才能签发证书。"
   fi
@@ -576,6 +606,7 @@ action_update() {
     return 1
   fi
 
+  install_cli >/dev/null 2>&1 || true
   new=$(git -C "$APP_DIR" log -1 --pretty='%h %s' 2>/dev/null || true)
   if [[ -n $new && $new != "$old" ]]; then
     ok "已更新到 $new"
@@ -646,12 +677,10 @@ action_config() {
   is_installed || { warn "还没安装，先跑 1) 安装"; return 1; }
   load_env_defaults; load_state_full
 
-  local root port title base user author author_url host
+  local root port title base user host
   root=$(env_get ROOT_DIR /home/photos); port=$(env_get PORT 8787)
   host=${HOST:-$(env_get HOST 127.0.0.1)}
   title=$(env_get SITE_TITLE '相册'); base=$(env_get BASE_PATH '')
-  author=${AUTHOR:-$(env_get AUTHOR xiviewer)}
-  author_url=${AUTHOR_URL:-$(env_get AUTHOR_URL "https://github.com/$author")}
 
   echo "  直接回车表示保持不变"
   prompt root "照片目录" "$root"
@@ -665,8 +694,6 @@ action_config() {
   prompt base "子路径（留空=根目录）" "$base"
   [[ -n $base ]] && { [[ $base == /* ]] || base="/$base"; base=${base%/}; }
 
-  prompt author "页脚作者" "$author"
-  prompt author_url "作者主页" "https://github.com/$author"
   user=${ST_USER:-$(stat -c %U "$root" 2>/dev/null || echo root)}
   prompt user "运行用户" "$user"
   id "$user" >/dev/null 2>&1 || die "用户不存在：$user"
@@ -682,9 +709,6 @@ SITE_TITLE=$title
 BASE_PATH=$base
 # 目录页缓存；想发完照片立刻可见就改成 no-store
 LIST_CACHE_CONTROL="public, max-age=30"
-# 页脚作者：显示为链接，点击进 GitHub 主页
-AUTHOR=$author
-AUTHOR_URL=$author_url
 EOF
   chmod 644 "$ENV_FILE"
 
@@ -843,6 +867,7 @@ action_uninstall() {
   if caddy_block_exists; then
     if confirm "同时移除 Caddy 里的站点块？" y; then remove_caddy_block || true; fi
   fi
+  remove_cli || true
   rm -f "$STATE_FILE"
   ok "卸载完成"
 }
