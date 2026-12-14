@@ -1,0 +1,13 @@
+{
+  "name": "photo-directory",
+  "version": "1.0.0",
+  "private": true,
+  "description": "把本地目录（如 /home/photos）做成类似 r2-directory 的目录浏览页与 JSON API，零依赖",
+  "type": "module",
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "start": "node server.mjs"
+  }
+}

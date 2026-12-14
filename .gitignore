@@ -1,0 +1,19 @@
+# 依赖（本项目零依赖，这里只是防止以后加了东西忘提交）
+node_modules/
+package-lock.json
+
+# 日志与临时文件
+*.log
+logs/
+*.pid
+
+# 本地配置 / 密钥，绝对不能进仓库
+.env
+.env.*
+!.env.example
+
+# 系统垃圾
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

@@ -1,0 +1,39 @@
+# 可选：push 到 main 后自动让 VPS 拉取并重启。
+# 不想要自动部署就删掉这个文件，手动在 VPS 上跑 deploy.sh 即可。
+#
+# 需要配置的 Secrets（仓库 Settings → Secrets and variables → Actions）：
+#   SSH_HOST       VPS 地址
+#   SSH_USER       部署账号（能 sudo 执行 systemctl restart 的普通用户）
+#   SSH_KEY        该账号的私钥（公钥放 VPS 的 ~/.ssh/authorized_keys）
+#   SSH_PORT       可选，默认 22
+#
+# VPS 上还要给这个账号一条免密规则（否则 restart 会卡在密码输入）：
+#   echo "$USER ALL=(root) NOPASSWD: /bin/systemctl restart photo-directory, /bin/systemctl status photo-directory" \
+#     | sudo tee /etc/sudoers.d/photo-directory && sudo chmod 440 /etc/sudoers.d/photo-directory
+
+name: deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Pull & restart on VPS
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.SSH_HOST }}
+          username: ${{ secrets.SSH_USER }}
+          key: ${{ secrets.SSH_KEY }}
+          port: ${{ secrets.SSH_PORT || 22 }}
+          script: |
+            set -e
+            cd /opt/photo-directory
+            git config --global --add safe.directory /opt/photo-directory
+            git pull --ff-only origin main
+            sudo systemctl restart photo-directory
+            sleep 1
+            curl -fsS -o /dev/null http://127.0.0.1:8787/ && echo "deploy ok"

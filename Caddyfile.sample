@@ -1,0 +1,82 @@
+# Caddy 反向代理示例（二选一）
+#
+# 前提：photo-directory 已经在本机 127.0.0.1:8787 跑起来（systemd 见 photo-directory.service）。
+# Caddy 负责 TLS、HTTP/2、压缩；Node 只做目录页和文件流。
+
+# ---------------------------------------------------------------------------
+# 方案 A（推荐）：独立子域名，挂在站点根目录
+#   https://photos.example.com/        → /home/photos
+#   https://photos.example.com/2024/   → /home/photos/2024
+# 服务端用默认配置即可（BASE_PATH 留空）。
+# ---------------------------------------------------------------------------
+photos.example.com {
+	encode zstd gzip
+
+	# 目录页/JSON 只有几十 KB，但照片是原图，交给 Caddy 压缩会多一次拷贝，
+	# encode 默认会跳过 image/* video/*，所以这里开着也不影响图片。
+	reverse_proxy 127.0.0.1:8787 {
+		# 大视频/大图上传下载时不要急着掐断
+		transport http {
+			read_timeout 0
+			write_timeout 0
+		}
+	}
+
+	header {
+		# 已经有服务端设置，这里只补一层安全头
+		X-Frame-Options SAMEORIGIN
+		Referrer-Policy no-referrer
+	}
+}
+
+# ---------------------------------------------------------------------------
+# 方案 B：挂在已有站点的子路径
+#   https://example.com/photos/         → /home/photos
+# 注意两点：
+#   1. 用 handle /photos*（不要用 handle_path，handle_path 会剥掉前缀，
+#      页面里的面包屑、排序链接就全断了）；
+#   2. 服务端启动时必须设 BASE_PATH=/photos，它会把所有链接自动加上前缀。
+# ---------------------------------------------------------------------------
+# example.com {
+# 	encode zstd gzip
+#
+# 	handle /photos* {
+# 		reverse_proxy 127.0.0.1:8787
+# 	}
+#
+# 	handle {
+# 		# 你原来的站点
+# 		reverse_proxy 127.0.0.1:3000
+# 	}
+# }
+
+# ---------------------------------------------------------------------------
+# 可选：给相册加一层 Basic Auth（照片不想公开时）
+#   先执行：caddy hash-password --plaintext '你的密码'
+#   把输出粘到下面的 basicauth 里
+# ---------------------------------------------------------------------------
+# photos.example.com {
+# 	basicauth {
+# 		alice $2a$14$替换成caddy hash-password的输出
+# 	}
+# 	encode zstd gzip
+# 	reverse_proxy 127.0.0.1:8787
+# }
+
+# ---------------------------------------------------------------------------
+# 可选：让 Caddy 直接发文件字节，Node 只出 HTML（大流量时更省 CPU）
+#   目录页仍然由 Node 渲染，但页面里的文件链接指向 /raw/，
+#   走 Caddy 的 file_server（sendfile，零拷贝）。
+#   需要在 server.mjs 里把文件链接改成 /raw/ 前缀，属于进阶改法，
+#   个人相册通常没必要，Node 的流式传输已经够快。
+# ---------------------------------------------------------------------------
+# photos.example.com {
+# 	handle /raw/* {
+# 		uri strip_prefix /raw
+# 		root * /home/photos
+# 		file_server
+# 	}
+# 	handle {
+# 		reverse_proxy 127.0.0.1:8787
+# 	}
+# }
