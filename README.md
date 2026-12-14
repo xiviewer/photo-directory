@@ -7,7 +7,7 @@
 ## 一键安装
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/你的账号/photo-directory/main/install.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/xiviewer/photo-directory/main/install.sh | sudo bash
 ```
 
 运行后进的是**管理面板**，装完不用记命令，随时 `sudo bash install.sh` 回来操作：
@@ -26,8 +26,8 @@ curl -fsSL https://raw.githubusercontent.com/你的账号/photo-directory/main/i
 
 | 问题 | 默认 | 说明 |
 | --- | --- | --- |
-| 仓库地址 | 脚本所在仓库 | 支持 SSH / HTTPS，私库需要 root 能访问 |
-| 分支 | `main` | |
+| 仓库地址 | `https://github.com/xiviewer/photo-directory.git` | 已预填，直接回车；换仓库或换账号时才需要改 |
+| 分支 | `main` | 回车即 `main` |
 | 照片目录 | `/home/photos` | 不存在会问你要不要创建 |
 | 页面标题 | `相册` | 显示在页面左上角和标签页 |
 | 监听端口 | `8787` | 只绑 `127.0.0.1`，公网走 Caddy |
@@ -67,7 +67,7 @@ sudo bash install.sh --uninstall   # 卸载
 
 ```bash
 sudo NONINTERACTIVE=1 \
-  REPO_URL=git@github.com:你的账号/photo-directory.git \
+  REPO_URL=git@github.com:xiviewer/photo-directory.git \
   ROOT_DIR=/home/photos PORT=8787 MOUNT_MODE=1 SITE_TITLE=相册 \
   CADDY_MODE=subdomain DOMAIN=photos.example.com \
   bash install.sh --install

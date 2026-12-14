@@ -14,6 +14,10 @@
 # ---------------------------------------------------------------------------
 set -Eeuo pipefail
 
+# 私有仓库缺凭据时，git 会卡在 "Username for 'https://github.com':"
+# 直接失败并给出提示，比挂在交互提示上好排查
+export GIT_TERMINAL_PROMPT=0
+
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd || echo "")
 APP_DIR=${APP_DIR:-/opt/photo-directory}
 REPO_URL=${REPO_URL:-}
@@ -32,6 +36,19 @@ die() { printf '\033[1;31m✘ %s\033[0m\n' "$*" >&2; exit 1; }
 # 触发 "detected dubious ownership" 让 git pull 直接失败
 mark_safe_dir() { git config --global --add safe.directory "$APP_DIR" >/dev/null 2>&1 || true; }
 
+# git 失败时给一句人话，别让人对着 "could not read Username" 发呆
+git_or_die() {
+  if ! "$@"; then
+    cat >&2 <<'TIP'
+拉取失败：
+  · 私有仓库 → 用 SSH 地址（git@github.com:xiviewer/photo-directory.git），或给 root 配好 PAT / deploy key
+  · 公开仓库 → 检查仓库名、分支、以及 VPS 能否访问 github.com
+  · 想改用本机目录安装 → sudo SRC_DIR=/path/to/photo-directory bash install.sh --install
+TIP
+    exit 1
+  fi
+}
+
 # ------------------------------------------------------------------ 取代码 ----
 if [[ "$SKIP_GIT" == "1" ]]; then
   log "跳过 git（SKIP_GIT=1），直接使用 $APP_DIR 里的文件"
@@ -39,9 +56,9 @@ if [[ "$SKIP_GIT" == "1" ]]; then
 elif [[ -d "$APP_DIR/.git" ]]; then
   log "拉取更新：$APP_DIR（$BRANCH）"
   mark_safe_dir
-  git -C "$APP_DIR" fetch --prune origin "$BRANCH"
-  git -C "$APP_DIR" checkout -q "$BRANCH"
-  git -C "$APP_DIR" pull --ff-only origin "$BRANCH"
+  git_or_die git -C "$APP_DIR" fetch --prune origin "$BRANCH"
+  git_or_die git -C "$APP_DIR" checkout -q "$BRANCH"
+  git_or_die git -C "$APP_DIR" pull --ff-only origin "$BRANCH"
   log "当前版本：$(git -C "$APP_DIR" log -1 --pretty='%h %s')"
 elif [[ -n "$SRC_DIR" ]]; then
   origin_url=""
@@ -64,7 +81,7 @@ elif [[ -n "$SRC_DIR" ]]; then
 elif [[ -n "$REPO_URL" ]]; then
   log "克隆 $REPO_URL（$BRANCH）→ $APP_DIR"
   mkdir -p "$(dirname "$APP_DIR")"
-  git clone --depth 1 --branch "$BRANCH" "$REPO_URL" "$APP_DIR"
+  git_or_die git clone --depth 1 --branch "$BRANCH" "$REPO_URL" "$APP_DIR"
   mark_safe_dir
 elif [[ -n "$SCRIPT_DIR" && -d "$SCRIPT_DIR/.git" ]]; then
   REPO_URL=$(git -C "$SCRIPT_DIR" remote get-url origin 2>/dev/null || true)

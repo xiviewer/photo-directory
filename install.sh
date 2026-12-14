@@ -3,7 +3,7 @@
 # photo-directory 管理面板（安装 / 更新 / 配置 / 反代 / 诊断 / 卸载）
 #
 #   一键进入菜单：
-#     curl -fsSL https://raw.githubusercontent.com/你的账号/photo-directory/main/install.sh | sudo bash
+#     curl -fsSL https://raw.githubusercontent.com/xiviewer/photo-directory/main/install.sh | sudo bash
 #     sudo bash install.sh
 #
 #   指定动作（不进菜单）：
@@ -17,7 +17,7 @@
 #     sudo bash install.sh --uninstall      卸载
 #
 #   全自动（CI / 脚本安装）：
-#     sudo NONINTERACTIVE=1 REPO_URL=git@github.com:you/photo-directory.git \
+#     sudo NONINTERACTIVE=1 REPO_URL=git@github.com:xiviewer/photo-directory.git \
 #          ROOT_DIR=/home/photos PORT=8787 MOUNT_MODE=1 SITE_TITLE=相册 \
 #          CADDY_MODE=none bash install.sh --install
 #
@@ -26,6 +26,11 @@
 #           APP_DIR ENV_FILE UNIT_DIR STATE_FILE SYSTEMCTL CADDYFILE CADDY_BIN
 # ---------------------------------------------------------------------------
 set -Eeuo pipefail
+
+# 默认仓库（换账号 / 换仓库名改这两行即可）
+GH_OWNER=${GH_OWNER:-xiviewer}
+GH_REPO=${GH_REPO:-photo-directory}
+DEFAULT_REPO_URL=${DEFAULT_REPO_URL:-https://github.com/$GH_OWNER/$GH_REPO.git}
 
 APP_DIR=${APP_DIR:-/opt/photo-directory}
 ENV_FILE=${ENV_FILE:-/etc/photo-directory.env}
@@ -365,8 +370,12 @@ do_deploy() { # 用当前全局变量跑一次 deploy.sh
     [[ -n ${REPO_URL:-} ]] && DEPLOY_ENV+=("REPO_URL=$REPO_URL")
   else
     script=$TMP_DIR/src/deploy.sh
-    log "拉取代码到临时目录"
-    git clone --depth 1 --branch "${BRANCH:-main}" "$REPO_URL" "$TMP_DIR/src"
+    log "拉取代码到临时目录：$REPO_URL"
+    if ! GIT_TERMINAL_PROMPT=0 git clone --depth 1 --branch "${BRANCH:-main}" "$REPO_URL" "$TMP_DIR/src"; then
+      warn "拉取失败。若是私有仓库：改用 SSH 地址（git@github.com:$GH_OWNER/$GH_REPO.git），"
+      warn "或先给 root 配好凭据；公开仓库则检查仓库名 / 分支是否正确。"
+      die "无法拉取 $REPO_URL"
+    fi
     DEPLOY_ENV+=("REPO_URL=$REPO_URL")
   fi
   env "${DEPLOY_ENV[@]}" bash "$script" || die "部署失败，见上方日志"
@@ -387,12 +396,16 @@ action_install() {
   if [[ -n $SCRIPT_DIR ]]; then
     SRC_DIR=$SCRIPT_DIR
     REPO_URL=${REPO_URL:-$(git -C "$SCRIPT_DIR" remote get-url origin 2>/dev/null || true)}
-    ok "使用本机目录 $SRC_DIR"
+    if [[ -z ${REPO_URL:-} ]]; then
+      REPO_URL=$DEFAULT_REPO_URL
+      warn "本机目录没有 origin，更新源将指向 $REPO_URL"
+    fi
+    ok "使用本机目录 $SRC_DIR（更新源 $REPO_URL）"
   else
     SRC_DIR=''
     ensure_git
-    prompt REPO_URL "GitHub 仓库地址（SSH 或 HTTPS）" "${REPO_URL:-$ST_REPO}"
-    [[ -n ${REPO_URL:-} ]] || die "需要仓库地址，或在仓库目录里运行 install.sh"
+    prompt REPO_URL "仓库地址（回车用 $GH_OWNER/$GH_REPO）" "${REPO_URL:-${ST_REPO:-$DEFAULT_REPO_URL}}"
+    [[ -n ${REPO_URL:-} ]] || REPO_URL=$DEFAULT_REPO_URL
     prompt BRANCH "分支" "${BRANCH:-${ST_BRANCH:-main}}"
   fi
   BRANCH=${BRANCH:-${ST_BRANCH:-main}}
