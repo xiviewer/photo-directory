@@ -265,8 +265,6 @@ curl "https://photos.example.com/__api/list?prefix=2024/&limit=100"
 
 ## 常见问题
 
-**`curl | bash` 时怎么还能交互？** 脚本检测到 stdin 是脚本本身，会自动改读 `/dev/tty`，所以问答正常；真正的无终端环境（如 CI）下请用 `NONINTERACTIVE=1`。
-
 **装 Node 失败 / 太慢**：脚本用 NodeSource 官方源，国内网络可在装好后改用镜像，或提前手动装好 Node 18+，脚本检测到就跳过。
 
 **子路径下点文件夹跳回根**：`BASE_PATH` 没设，或 Caddy 用了 `handle_path`。
