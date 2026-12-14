@@ -58,8 +58,6 @@ TMP_DIR=$(mktemp -d)
 cleanup() { rm -rf "$TMP_DIR"; }
 trap cleanup EXIT
 
-SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd || echo "")
-if [[ ! -f "$SCRIPT_DIR/deploy.sh" ]]; then SCRIPT_DIR=""; fi
 
 if [[ -t 1 ]]; then
   B=$'\033[1;36m'; G=$'\033[1;32m'; Y=$'\033[1;33m'; R=$'\033[1;31m'; D=$'\033[2m'; N=$'\033[0m'
@@ -617,22 +615,18 @@ do_deploy() { # 用当前全局变量跑一次 deploy.sh
     "SERVICE_USER=$SERVICE_USER" "FORCE_ENV=${FORCE_ENV:-1}" "QUIET_SUMMARY=1"
   )
   local script
-  if [[ -n ${SRC_DIR:-} ]]; then
-    script=$SRC_DIR/deploy.sh
-    DEPLOY_ENV+=("SRC_DIR=$SRC_DIR")
-    [[ -n ${REPO_URL:-} ]] && DEPLOY_ENV+=("REPO_URL=$REPO_URL")
+  if [[ -d $APP_DIR/.git && -f $APP_DIR/deploy.sh ]]; then
+    # 老安装（git 克隆来的）：交给 deploy 自己 git pull，避免覆盖出改动
+    script=$APP_DIR/deploy.sh
+    DEPLOY_ENV+=("REPO_URL=$REPO_URL" "BRANCH=${BRANCH:-main}")
   else
-    script=$TMP_DIR/src/deploy.sh
-    if ! fetch_code "$TMP_DIR/src"; then
-      if command -v git >/dev/null 2>&1; then
-        log "改用 git 克隆（本机已有 git）"
-        GIT_TERMINAL_PROMPT=0 git clone --depth 1 --branch "${BRANCH:-main}" "$REPO_URL" "$TMP_DIR/src" \
-          || { warn "拉取失败。私有仓库请改用 SSH 地址或先配好凭据。"; die "无法拉取 $REPO_URL"; }
-      else
-        die "取代码失败：$REPO_URL（本机没有 git，快照下载也没成功，检查网络）"
-      fi
-    fi
-    DEPLOY_ENV+=("REPO_URL=$REPO_URL")
+    # 首次安装 / 快照安装：先把仓库快照铺到 APP_DIR，再让 deploy 只做配置和重启
+    fetch_code "$TMP_DIR/src" || die "取代码失败：$REPO_URL（检查网络连通性和仓库名 / 分支）"
+    mkdir -p "$APP_DIR"
+    tar -C "$TMP_DIR/src" --exclude=.git -cf - . | tar -C "$APP_DIR" -xf -
+    log "代码已铺到 $APP_DIR"
+    script=$APP_DIR/deploy.sh
+    DEPLOY_ENV+=("SKIP_GIT=1")
   fi
   env "${DEPLOY_ENV[@]}" bash "$script" || die "部署失败，见上方日志"
 }
@@ -654,20 +648,9 @@ action_install() {
 
   # --- 1/4 代码来源 ---
   log "第 1 步 / 4：代码来源"
-  if [[ -n $SCRIPT_DIR ]]; then
-    SRC_DIR=$SCRIPT_DIR
-    REPO_URL=${REPO_URL:-$(git -C "$SCRIPT_DIR" remote get-url origin 2>/dev/null || true)}
-    if [[ -z ${REPO_URL:-} ]]; then
-      REPO_URL=$DEFAULT_REPO_URL
-      warn "本机目录没有 origin，更新源将指向 $REPO_URL"
-    fi
-    ok "使用本机目录 $SRC_DIR（更新源 $REPO_URL）"
-  else
-    SRC_DIR=''
-    # 仓库地址和分支不再询问；取代码用快照下载，不需要 git：默认用 GH_OWNER/GH_REPO，需要换就提前设 REPO_URL / BRANCH
-    REPO_URL=${REPO_URL:-${ST_REPO:-$DEFAULT_REPO_URL}}
-    ok "代码来源 $REPO_URL"
-  fi
+  # 只从 GitHub 取代码；仓库地址不询问，需要换就提前设 REPO_URL / BRANCH
+  REPO_URL=${REPO_URL:-${ST_REPO:-$DEFAULT_REPO_URL}}
+  ok "代码来源 $REPO_URL"
   BRANCH=${BRANCH:-${ST_BRANCH:-main}}
 
   # --- 2/4 站点参数 ---
@@ -802,25 +785,26 @@ action_update() {
   is_installed || { warn "还没安装，先跑 1) 安装"; return 1; }
   load_state_full
 
-  local old='' new=''
+  local old='' new='' repo
+  repo=${ST_REPO:-$DEFAULT_REPO_URL}
   if [[ -d $APP_DIR/.git ]]; then
     old=$(git -C "$APP_DIR" log -1 --pretty='%h %s' 2>/dev/null || true)
     [[ -n $old ]] && printf '    当前版本   %s\n' "$old"
+    log "拉取并重启（配置 $ENV_FILE 不会被覆盖）"
   else
-    warn "$APP_DIR 不是 git 仓库（当前安装来自 zip / 本地目录）"
-    echo "      → 请用 1) 安装，选择同样的仓库地址重新部署，配置会保留。"
-    return 1
+    # 没有 .git 也能更新：重新下快照覆盖代码，配置在 /etc 不受影响
+    printf '    更新来源   %s（快照，无 git）\n' "$repo"
+    log "重新下载快照并重启（配置 $ENV_FILE 不会被覆盖）"
   fi
 
-  log "拉取并重启（配置 $ENV_FILE 不会被覆盖）"
   ROOT_DIR=$(env_get ROOT_DIR "$APP_DIR"); PORT=$(env_get PORT 8787)
   SITE_TITLE=$(env_get SITE_TITLE '相册'); BASE_PATH=$(env_get BASE_PATH '')
   SERVICE_USER=${ST_USER:-$(stat -c %U "$ROOT_DIR" 2>/dev/null || echo root)}
   FORCE_ENV=0
-  SRC_DIR=''
   if ! env "APP_DIR=$APP_DIR" "ENV_FILE=$ENV_FILE" "UNIT_DIR=$UNIT_DIR" "SYSTEMCTL=$SYSTEMCTL" \
       "ROOT_DIR=$ROOT_DIR" "PORT=$PORT" "SITE_TITLE=$SITE_TITLE" "BASE_PATH=$BASE_PATH" \
       "SERVICE_USER=$SERVICE_USER" "FORCE_ENV=0" "QUIET_SUMMARY=1" \
+      "REPO_URL=$repo" "BRANCH=${ST_BRANCH:-main}" \
       bash "$APP_DIR/deploy.sh"; then
     warn "更新失败"
     return 1

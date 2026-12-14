@@ -2,7 +2,6 @@
 
 把 VPS 上 `/home/photos` 这样的本地目录，做成目录浏览页：面包屑、按名称 / 大小 / 时间排序、当前页筛选、分页、深色模式、文件直读（Range 断点续传、ETag/304、CORS）、`?json=1` 与 `/__api/list` JSON 接口。
 
-零依赖单进程，一条命令装好，以后 `git pull` 更新。
 
 ## 一键安装
 
@@ -21,8 +20,6 @@ $ ptd
    7) 公网访问诊断         8) 卸载
    0) 退出
 ```
-
-也可以在仓库目录里直接 `sudo bash install.sh`。
 
 `ptd` 是安装时生成的小包装脚本（`/usr/local/bin/ptd`），内容就是调 `/opt/photo-directory/install.sh`；非 root 运行会自动 `sudo`，卸载时一并删除。要换命令名：`sudo CMD_NAME=photos bash install.sh --install`。
 
@@ -43,6 +40,7 @@ $ ptd
 | 依赖 | 怎么处理 |
 | --- | --- |
 | Node.js | 有就复用（PATH、`/usr/local/bin`、`/opt/node`、nvm 都会找），不重复装。真没有才问你三选一：发行版自带包 / NodeSource / 自己装，默认选第一个，**不会自动加第三方源** |
+| git | **不需要**。取代码走 GitHub 快照（`curl`/`wget` + `tar`，系统基本都有），更新也是重新下快照；本机本来就有 git 时才会顺手用 `git pull` |
 | Caddy | 默认不装。已有就直接用；没有则先问，同意后只下一个单文件到 `/usr/local/bin`（不加 apt 源、不装 gnupg / keyring）；也可以选只打印片段 |
 | nginx | 如果检测到 nginx 且没有 Caddy，直接给 nginx 反代片段，不劝你装 Caddy |
 
@@ -95,8 +93,6 @@ ptd --update && echo "更新完成"
 sudo bash /opt/photo-directory/install.sh --status
 ```
 
-改了 `ptd` 指向的代码目录（`APP_DIR`）或命令名（`CMD_NAME`）后，重跑一次 `--install` 会重新生成这个入口。
-
 ## 更新与卸载
 
 ```bash
@@ -105,9 +101,6 @@ ptd --update       # 等价于 git pull + 重启 + 自检
 ptd --uninstall    # 卸载
 ```
 
-更新走的是 `deploy.sh`：取代码 → 写配置（已存在就跳过）→ 生成单元 → 重启 → 自检。想强制重写配置用 `FORCE_ENV=1`。
-
-取代码不会强依赖 git：安装目录里没有 `.git` 时，更新会重新下载 GitHub 快照并覆盖过去（配置在 `/etc`，不受影响）。
 
 ## 文件结构
 

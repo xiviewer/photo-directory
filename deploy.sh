@@ -3,13 +3,12 @@
 # photo-directory 部署脚本（非交互，适合 VPS 手动更新或 CI）
 #
 #   首次：sudo REPO_URL=git@github.com:you/photo-directory.git bash deploy.sh
-#   用本机目录装：sudo SRC_DIR=/tmp/photo-directory bash deploy.sh
 #   以后：sudo bash /opt/photo-directory/deploy.sh
 #
 # 做四件事：取代码 → 写配置 → 生成 systemd 单元 → 重启并自检
 #
 # 可覆盖的环境变量：
-#   APP_DIR REPO_URL BRANCH SRC_DIR ROOT_DIR PORT BASE_PATH SITE_TITLE
+#   APP_DIR REPO_URL BRANCH ROOT_DIR PORT BASE_PATH SITE_TITLE
 #   SERVICE_USER ENV_FILE UNIT_DIR SYSTEMCTL SKIP_GIT FORCE_ENV
 # ---------------------------------------------------------------------------
 set -Eeuo pipefail
@@ -18,11 +17,9 @@ set -Eeuo pipefail
 # 直接失败并给出提示，比挂在交互提示上好排查
 export GIT_TERMINAL_PROMPT=0
 
-SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd || echo "")
 APP_DIR=${APP_DIR:-/opt/photo-directory}
 REPO_URL=${REPO_URL:-}
 BRANCH=${BRANCH:-main}
-SRC_DIR=${SRC_DIR:-}
 ENV_FILE=${ENV_FILE:-/etc/photo-directory.env}
 UNIT_DIR=${UNIT_DIR:-/etc/systemd/system}
 SYSTEMCTL=${SYSTEMCTL:-systemctl}
@@ -46,7 +43,6 @@ git_or_die() {
 拉取失败：
   · 私有仓库 → 用 SSH 地址（git@github.com:xiviewer/photo-directory.git），或给 root 配好 PAT / deploy key
   · 公开仓库 → 检查仓库名、分支、以及 VPS 能否访问 github.com
-  · 想改用本机目录安装 → sudo SRC_DIR=/path/to/photo-directory bash install.sh --install
 TIP
     exit 1
   fi
@@ -98,24 +94,6 @@ elif [[ -d "$APP_DIR/.git" ]]; then
   git_or_die git -C "$APP_DIR" checkout -q "$BRANCH"
   git_or_die git -C "$APP_DIR" pull --ff-only origin "$BRANCH"
   log "当前版本：$(git -C "$APP_DIR" log -1 --pretty='%h %s')"
-elif [[ -n "$SRC_DIR" ]]; then
-  origin_url=""
-  if [[ -d "$SRC_DIR/.git" ]]; then
-    origin_url=$(git -C "$SRC_DIR" remote get-url origin 2>/dev/null || true)
-  fi
-  if [[ -d "$SRC_DIR/.git" && ! -e "$APP_DIR" ]] && have_git; then
-    log "从本地仓库克隆：$SRC_DIR → $APP_DIR"
-    git clone --depth 1 --branch "$BRANCH" "file://$SRC_DIR" "$APP_DIR"
-    if [[ -n "$origin_url" ]]; then
-      git -C "$APP_DIR" remote set-url origin "$origin_url"
-      log "origin 已指向 $origin_url"
-    fi
-  else
-    log "复制文件：$SRC_DIR → $APP_DIR"
-    mkdir -p "$APP_DIR"
-    tar -C "$SRC_DIR" --exclude=.git --exclude=node_modules -cf - . | tar -C "$APP_DIR" -xf -
-  fi
-  mark_safe_dir
 elif [[ -n "$REPO_URL" ]]; then
   log "取代码（快照下载，不需要 git）：$REPO_URL（$BRANCH）"
   SNAP=$(mktemp -d)
@@ -131,16 +109,9 @@ elif [[ -n "$REPO_URL" ]]; then
     die "取代码失败：$REPO_URL（检查网络连通性和仓库名 / 分支）"
   fi
   rm -rf "$SNAP"
-elif [[ -n "$SCRIPT_DIR" && -d "$SCRIPT_DIR/.git" ]]; then
-  REPO_URL=$(git -C "$SCRIPT_DIR" remote get-url origin 2>/dev/null || true)
-  log "未指定来源，使用脚本所在仓库 $SCRIPT_DIR"
-  git clone --depth 1 --branch "$BRANCH" "file://$SCRIPT_DIR" "$APP_DIR"
-  if [[ -n "$REPO_URL" ]]; then git -C "$APP_DIR" remote set-url origin "$REPO_URL"; fi
-  mark_safe_dir
 else
-  die "首次部署需要 REPO_URL 或 SRC_DIR，例如：
-  sudo REPO_URL=git@github.com:you/photo-directory.git bash deploy.sh
-  sudo SRC_DIR=/tmp/photo-directory bash deploy.sh"
+  die "首次部署需要 REPO_URL，例如：
+  sudo REPO_URL=git@github.com:you/photo-directory.git bash deploy.sh"
 fi
 
 # -------------------------------------------------------------------- 配置 ----
