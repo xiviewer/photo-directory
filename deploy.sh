@@ -114,6 +114,9 @@ SITE_TITLE=${SITE_TITLE:-相册}
 BASE_PATH=${BASE_PATH:-}
 # 目录页缓存；想发完照片立刻可见就改成 no-store
 LIST_CACHE_CONTROL="public, max-age=30"
+# 页脚作者：显示为链接，点击进 GitHub 主页
+AUTHOR=${AUTHOR:-xiviewer}
+AUTHOR_URL=${AUTHOR_URL:-https://github.com/${AUTHOR:-xiviewer}}
 EOF
   chmod 644 "$ENV_FILE"
 else

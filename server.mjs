@@ -29,6 +29,8 @@ const PORT = Number(process.env.PORT || 8787);
 const HOST = process.env.HOST || '127.0.0.1';
 const BASE = normalizeBase(process.env.BASE_PATH || '');
 const SITE_TITLE = (process.env.SITE_TITLE || 'Photos').trim();
+const AUTHOR = (process.env.AUTHOR || 'xiviewer').trim();
+const AUTHOR_URL = (process.env.AUTHOR_URL || `https://github.com/${AUTHOR}`).trim();
 const FILE_CACHE = process.env.FILE_CACHE_CONTROL || 'public, max-age=604800';
 const LIST_CACHE = process.env.LIST_CACHE_CONTROL || 'public, max-age=30';
 const ENABLE_JSON = (process.env.ENABLE_JSON ?? 'true').toLowerCase() !== 'false';
@@ -178,6 +180,8 @@ async function serveListing(req, res, url, abs, publicPath, segments) {
 
   const view = {
     siteTitle: SITE_TITLE,
+    author: AUTHOR,
+    authorUrl: AUTHOR_URL,
     path: publicPath,
     basePath: BASE,
     crumbs,

@@ -22,11 +22,12 @@ curl -fsSL https://raw.githubusercontent.com/xiviewer/photo-directory/main/insta
 
 也可以在仓库目录里直接 `sudo bash install.sh`。
 
+仓库地址和分支不再询问，默认就用 `https://github.com/xiviewer/photo-directory.git`（`main`）。要换仓库：`sudo REPO_URL=... BRANCH=... bash install.sh --install`。
+
 安装时会依次问（每项都有默认值，直接回车即可）：
 
 | 问题 | 默认 | 说明 |
 | --- | --- | --- |
-| 仓库地址 | `https://github.com/xiviewer/photo-directory.git` | 已预填，直接回车；换仓库或换账号时才需要改 |
 | 分支 | `main` | 回车即 `main` |
 | 照片目录 | `/home/photos` | 不存在会问你要不要创建 |
 | 页面标题 | `相册` | 显示在页面左上角和标签页 |
@@ -138,7 +139,11 @@ PORT=8787
 SITE_TITLE=相册
 BASE_PATH=
 LIST_CACHE_CONTROL="public, max-age=30"
+AUTHOR=xiviewer
+AUTHOR_URL=https://github.com/xiviewer
 ```
+
+页脚显示「由 **xiviewer** 提供 · 相册」，作者名是链接，点了跳 GitHub 主页。要换成别的名字改 `AUTHOR` / `AUTHOR_URL`，然后 `sudo systemctl restart photo-directory`（或在菜单里选 5）。
 
 ## Caddy 两种接法
 

@@ -55,6 +55,8 @@ tr:hover td{background:var(--soft)}
 .empty{padding:26px 16px;text-align:center;color:var(--muted)}
 .pager{display:flex;justify-content:center;gap:18px;padding:14px 16px;border-top:1px solid var(--line);font-size:14px}
 footer{max-width:960px;margin:0 auto;padding:18px 0 0;border-top:1px solid var(--line);margin-top:24px;display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;font-size:13px;color:var(--muted)}
+footer a{color:var(--accent);text-decoration:none}
+footer a:hover{text-decoration:underline}
 @media (max-width:640px){
   body{padding:14px 12px 24px}
   th.date,td.date{display:none}
@@ -158,7 +160,7 @@ ${body}
 </div>
 
 <footer>
-  <span>由 photo-directory 提供 · ${esc(view.siteTitle)}</span>
+  <span>由 <a href="${esc(view.authorUrl || 'https://github.com/xiviewer')}" target="_blank" rel="noopener noreferrer">${esc(view.author || 'xiviewer')}</a> 提供 · ${esc(view.siteTitle)}</span>
   <span>文件直接由本机磁盘读取</span>
 </footer>
 

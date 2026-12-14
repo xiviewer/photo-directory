@@ -21,6 +21,9 @@
 #          ROOT_DIR=/home/photos PORT=8787 MOUNT_MODE=1 SITE_TITLE=相册 \
 #          CADDY_MODE=none bash install.sh --install
 #
+# 仓库地址默认 https://github.com/xiviewer/photo-directory.git，安装时不询问；
+# 要换仓库 / 分支：sudo REPO_URL=... BRANCH=... bash install.sh --install
+#
 # 环境变量：REPO_URL BRANCH ROOT_DIR PORT SITE_TITLE MOUNT_MODE(1|2) BASE_PATH
 #           SERVICE_USER CADDY_MODE(none|subdomain|subpath) DOMAIN
 #           APP_DIR ENV_FILE UNIT_DIR STATE_FILE SYSTEMCTL CADDYFILE CADDY_BIN
@@ -387,7 +390,11 @@ action_install() {
   load_state_full
 
   if is_installed; then
-    warn "检测到已安装：$(env_get ROOT_DIR '?') · 端口 $(env_get PORT '?')"
+    if [[ -r $ENV_FILE ]]; then
+      warn "检测到已安装：$(env_get ROOT_DIR '?') · 端口 $(env_get PORT '?')"
+    else
+      warn "检测到残留的服务单元：$UNIT_FILE"
+    fi
     confirm "继续：保留现有配置重新部署？（回车=是）" y || { echo "  已取消"; return 0; }
   fi
 
@@ -404,9 +411,9 @@ action_install() {
   else
     SRC_DIR=''
     ensure_git
-    prompt REPO_URL "仓库地址（回车用 $GH_OWNER/$GH_REPO）" "${REPO_URL:-${ST_REPO:-$DEFAULT_REPO_URL}}"
-    [[ -n ${REPO_URL:-} ]] || REPO_URL=$DEFAULT_REPO_URL
-    prompt BRANCH "分支" "${BRANCH:-${ST_BRANCH:-main}}"
+    # 仓库地址和分支不再询问：默认用 GH_OWNER/GH_REPO，需要换就提前设 REPO_URL / BRANCH
+    REPO_URL=${REPO_URL:-${ST_REPO:-$DEFAULT_REPO_URL}}
+    ok "代码来源 $REPO_URL"
   fi
   BRANCH=${BRANCH:-${ST_BRANCH:-main}}
 
@@ -608,9 +615,11 @@ action_config() {
   is_installed || { warn "还没安装，先跑 1) 安装"; return 1; }
   load_env_defaults; load_state_full
 
-  local root port title base user
+  local root port title base user author author_url
   root=$(env_get ROOT_DIR /home/photos); port=$(env_get PORT 8787)
   title=$(env_get SITE_TITLE '相册'); base=$(env_get BASE_PATH '')
+  author=${AUTHOR:-$(env_get AUTHOR xiviewer)}
+  author_url=${AUTHOR_URL:-$(env_get AUTHOR_URL "https://github.com/$author")}
 
   echo "  直接回车表示保持不变"
   prompt root "照片目录" "$root"
@@ -622,6 +631,8 @@ action_config() {
   prompt base "子路径（留空=根目录）" "$base"
   [[ -n $base ]] && { [[ $base == /* ]] || base="/$base"; base=${base%/}; }
 
+  prompt author "页脚作者" "$author"
+  prompt author_url "作者主页" "https://github.com/$author"
   user=${ST_USER:-$(stat -c %U "$root" 2>/dev/null || echo root)}
   prompt user "运行用户" "$user"
   id "$user" >/dev/null 2>&1 || die "用户不存在：$user"
@@ -637,6 +648,9 @@ SITE_TITLE=$title
 BASE_PATH=$base
 # 目录页缓存；想发完照片立刻可见就改成 no-store
 LIST_CACHE_CONTROL="public, max-age=30"
+# 页脚作者：显示为链接，点击进 GitHub 主页
+AUTHOR=$author
+AUTHOR_URL=$author_url
 EOF
   chmod 644 "$ENV_FILE"
 
