@@ -289,8 +289,14 @@ caddy_block_exists() {
 remove_caddy_block() {
   caddy_block_exists || return 0
   local backup="$CADDYFILE.bak.$(date +%s)"
-  cp -a "$CADDYFILE" "$backup"
-  sed -i "\|^${MARK_BEGIN}$|,\|^${MARK_END}$|d" "$CADDYFILE"
+  cp -a "$CADDYFILE" "$backup" || { warn "备份失败：$backup"; return 1; }
+  sed -i "\|^${MARK_BEGIN}$|,\|^${MARK_END}$|d" "$CADDYFILE" \
+    || { cp -a "$backup" "$CADDYFILE"; warn "删除站点块失败，已回滚"; return 1; }
+  if grep -qF "$MARK_BEGIN" "$CADDYFILE"; then
+    cp -a "$backup" "$CADDYFILE"
+    warn "删除后标记仍在，已回滚"
+    return 1
+  fi
   if ! "$CADDY_BIN" validate --config "$CADDYFILE" --adapter caddyfile >"$TMP_DIR/caddy.log" 2>&1; then
     cp -a "$backup" "$CADDYFILE"
     warn "删除后 Caddy 配置校验失败，已回滚"
@@ -304,16 +310,29 @@ remove_caddy_block() {
 apply_caddy_subdomain() {
   local domain=$1 port=$2 backup
   mkdir -p "$(dirname "$CADDYFILE")"
-  [[ -f $CADDYFILE ]] || : > "$CADDYFILE"
+  if [[ ! -f $CADDYFILE ]]; then
+    : > "$CADDYFILE" 2>/dev/null || { warn "无法创建 $CADDYFILE"; return 1; }
+  fi
+  if [[ ! -w $CADDYFILE ]]; then
+    warn "没有写权限：$CADDYFILE"
+    warn "先修一下权限再重试：sudo chown root:root $CADDYFILE && sudo chmod 644 $CADDYFILE"
+    return 1
+  fi
+
   backup="$CADDYFILE.bak.$(date +%s)"
-  cp -a "$CADDYFILE" "$backup"
+  cp -a "$CADDYFILE" "$backup" || { warn "备份失败：$backup"; return 1; }
 
   # 去掉上一轮向导写入的站点块，避免同地址重复定义
-  sed -i "\|^${MARK_BEGIN}$|,\|^${MARK_END}$|d" "$CADDYFILE"
+  sed -i "\|^${MARK_BEGIN}$|,\|^${MARK_END}$|d" "$CADDYFILE" \
+    || { cp -a "$backup" "$CADDYFILE"; warn "清理旧站点块失败，已回滚"; return 1; }
   # 清掉尾部空行，反复追加也不会越积越多
   sed -i -e :a -e '/^\n*$/{$d;N;ba' -e '}' "$CADDYFILE" 2>/dev/null || true
-  [[ -s $CADDYFILE ]] && printf '\n' >> "$CADDYFILE"
-  cat >> "$CADDYFILE" <<EOF
+
+  if [[ -s $CADDYFILE ]]; then
+    printf '\n' >> "$CADDYFILE" \
+      || { cp -a "$backup" "$CADDYFILE"; warn "写入 $CADDYFILE 失败，已回滚"; return 1; }
+  fi
+  if ! cat >> "$CADDYFILE" <<EOF
 $MARK_BEGIN
 $domain {
 	encode zstd gzip
@@ -321,6 +340,18 @@ $domain {
 }
 $MARK_END
 EOF
+  then
+    cp -a "$backup" "$CADDYFILE"
+    warn "写入 $CADDYFILE 失败，已回滚"
+    return 1
+  fi
+
+  # 落盘确认：块真的写进去了才继续
+  if ! grep -qF "$MARK_BEGIN" "$CADDYFILE" || ! grep -qF "$domain" "$CADDYFILE"; then
+    cp -a "$backup" "$CADDYFILE"
+    warn "写入后校验失败（找不到站点块），已回滚"
+    return 1
+  fi
 
   if ! "$CADDY_BIN" validate --config "$CADDYFILE" --adapter caddyfile >"$TMP_DIR/caddy.log" 2>&1; then
     cp -a "$backup" "$CADDYFILE"
@@ -615,8 +646,9 @@ action_config() {
   is_installed || { warn "还没安装，先跑 1) 安装"; return 1; }
   load_env_defaults; load_state_full
 
-  local root port title base user author author_url
+  local root port title base user author author_url host
   root=$(env_get ROOT_DIR /home/photos); port=$(env_get PORT 8787)
+  host=${HOST:-$(env_get HOST 127.0.0.1)}
   title=$(env_get SITE_TITLE '相册'); base=$(env_get BASE_PATH '')
   author=${AUTHOR:-$(env_get AUTHOR xiviewer)}
   author_url=${AUTHOR_URL:-$(env_get AUTHOR_URL "https://github.com/$author")}
@@ -628,6 +660,8 @@ action_config() {
   prompt title "页面标题" "$title"
   prompt port "监听端口" "$port"
   [[ $port =~ ^[0-9]+$ ]] && (( port > 0 && port < 65536 )) || die "端口不合法：$port"
+  echo "  监听地址：127.0.0.1 只给本机 / 反代用；0.0.0.0 允许 http://IP:端口 直连"
+  prompt host "监听地址" "$host"
   prompt base "子路径（留空=根目录）" "$base"
   [[ -n $base ]] && { [[ $base == /* ]] || base="/$base"; base=${base%/}; }
 
@@ -641,7 +675,7 @@ action_config() {
   cat > "$ENV_FILE" <<EOF
 # photo-directory 运行配置，改完执行：sudo systemctl restart photo-directory
 ROOT_DIR=$root
-HOST=127.0.0.1
+HOST=$host
 PORT=$port
 SITE_TITLE=$title
 # 挂在子路径（如 example.com/photos/）时写 /photos，独立子域名留空
@@ -732,6 +766,10 @@ action_diagnose() {
     ok "端口 $port 已监听"
   else
     warn "端口 $port 未监听"
+  fi
+  if [[ "$(env_get HOST 127.0.0.1)" == "127.0.0.1" ]]; then
+    printf '    %s只绑本机回环，外部无法用 http://IP:%s 直连（要直连：菜单 5 把监听地址改成 0.0.0.0）%s
+' "$D" "$port" "$N"
   fi
   code=$(curl -s -o /dev/null -w '%{http_code}' -m 5 "http://127.0.0.1:${port}$(env_get BASE_PATH '')/" 2>/dev/null || true)
   code=${code:-000}
